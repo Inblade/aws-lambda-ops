@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# SAM / AWS
+.aws-sam/
+samconfig.toml
+packaged.yaml
+
+# Local environment
+.env
+.envrc
+
+# Tooling
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# OS
+.DS_Store

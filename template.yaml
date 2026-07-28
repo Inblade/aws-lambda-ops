@@ -1,0 +1,125 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Scheduled ops automation: EBS snapshot cleanup, daily cost report to Slack,
+  and tag-driven EC2 instance start/stop. All functions default to dry-run.
+
+Parameters:
+  DryRun:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Global dry-run switch. Set to 'false' only after reviewing logs.
+  RetentionDays:
+    Type: Number
+    Default: 30
+    Description: EBS snapshots older than this many days are deleted.
+  SlackWebhookUrl:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: Slack incoming webhook for the cost report (required when DryRun=false).
+  ScheduleTagValue:
+    Type: String
+    Default: office-hours
+    Description: Instances tagged Schedule=<this value> are start/stop managed.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 120
+    MemorySize: 128
+    Architectures: [arm64]
+
+Resources:
+  EbsSnapshotCleanupFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: ops-ebs-snapshot-cleanup
+      CodeUri: functions/ebs_snapshot_cleanup/
+      Handler: handler.lambda_handler
+      Environment:
+        Variables:
+          DRY_RUN: !Ref DryRun
+          RETENTION_DAYS: !Ref RetentionDays
+          PROTECT_TAG_KEY: Retain
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ec2:DescribeSnapshots
+                - ec2:DescribeImages
+                - ec2:DeleteSnapshot
+              Resource: '*'
+      Events:
+        Nightly:
+          Type: Schedule
+          Properties:
+            # 03:15 UTC daily, outside most backup windows.
+            Schedule: cron(15 3 * * ? *)
+
+  CostReportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: ops-cost-report
+      CodeUri: functions/cost_report/
+      Handler: handler.lambda_handler
+      Environment:
+        Variables:
+          DRY_RUN: !Ref DryRun
+          SLACK_WEBHOOK_URL: !Ref SlackWebhookUrl
+          TOP_N: '8'
+          COST_THRESHOLD_USD: '0'
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ce:GetCostAndUsage
+              Resource: '*'
+      Events:
+        Morning:
+          Type: Schedule
+          Properties:
+            # 07:00 UTC daily — Cost Explorer data for yesterday is settled by then.
+            Schedule: cron(0 7 * * ? *)
+
+  InstanceSchedulerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: ops-instance-scheduler
+      CodeUri: functions/instance_scheduler/
+      Handler: handler.lambda_handler
+      Environment:
+        Variables:
+          DRY_RUN: !Ref DryRun
+          SCHEDULE_TAG_KEY: Schedule
+          SCHEDULE_TAG_VALUE: !Ref ScheduleTagValue
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ec2:DescribeInstances
+                - ec2:StartInstances
+                - ec2:StopInstances
+              Resource: '*'
+      Events:
+        MorningStart:
+          Type: Schedule
+          Properties:
+            # 06:00 UTC Mon-Fri.
+            Schedule: cron(0 6 ? * MON-FRI *)
+            Input: '{"action": "start"}'
+        EveningStop:
+          Type: Schedule
+          Properties:
+            # 19:00 UTC Mon-Fri.
+            Schedule: cron(0 19 ? * MON-FRI *)
+            Input: '{"action": "stop"}'
+
+Outputs:
+  EbsSnapshotCleanupFunction:
+    Value: !GetAtt EbsSnapshotCleanupFunction.Arn
+  CostReportFunction:
+    Value: !GetAtt CostReportFunction.Arn
+  InstanceSchedulerFunction:
+    Value: !GetAtt InstanceSchedulerFunction.Arn
